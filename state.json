@@ -2,7 +2,8 @@
   "processed_video_ids": [
     "Ra6sNe8s2Hc",
     "QQV-0OUGxGs",
-    "vmUzrN1S4aY"
+    "vmUzrN1S4aY",
+    "ymCHX_Dcc-U"
   ],
   "history": {
     "Ra6sNe8s2Hc": {
@@ -40,6 +41,18 @@
       ],
       "output_file": "output\\vmUzrN1S4aY_short.mp4",
       "timestamp": "2026-12-01T01:20:49.724510+00:00"
+    },
+    "ymCHX_Dcc-U": {
+      "status": "delivered",
+      "title": "I Survived 100 Hours In GTA 6",
+      "yt_title": "MrBeast Survived 100 Hours in GTA 6! 🚗💥",
+      "channel": "@MrBeastGaming",
+      "clip_range": [
+        526.0,
+        582.0
+      ],
+      "output_file": "output\\ymCHX_Dcc-U_short.mp4",
+      "timestamp": "2026-12-01T01:34:17.423546+00:00"
     }
   }
 }
