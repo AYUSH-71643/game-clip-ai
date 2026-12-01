@@ -34,9 +34,20 @@ class ClipAnalysis(BaseModel):
 
 
 def _run_yt_dlp(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
-    """Run yt-dlp via the active Python interpreter."""
+    """Run yt-dlp via the active Python interpreter with sane network timeouts."""
     return subprocess.run(
-        [sys.executable, "-m", "yt_dlp", *args],
+        [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--socket-timeout",
+            "20",
+            "--retries",
+            "3",
+            "--fragment-retries",
+            "3",
+            *args,
+        ],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -91,20 +102,21 @@ def _detect_audio_spikes_ffmpeg(
     video_id: str,
     top_k: int = 2,
 ) -> list[dict[str, float]]:
-    """Download low-bitrate audio and locate top RMS energy spikes using FFmpeg."""
+    """Download low-bitrate audio (capped at 15 min) and locate top RMS energy spikes using FFmpeg."""
     audio_template = tmp_dir / f"{video_id}_full_audio.%(ext)s"
-    proc = _run_yt_dlp(
-        [
-            "-f",
-            "worstaudio/bestaudio",
-            "-o",
-            str(audio_template),
-            "--no-playlist",
-            "--no-warnings",
-            video_url,
-        ],
-        timeout=240,
-    )
+    yt_args = [
+        "-f",
+        "worstaudio[ext=m4a]/worstaudio/bestaudio[ext=m4a]/bestaudio",
+        "-o",
+        str(audio_template),
+        "--no-playlist",
+        "--no-warnings",
+    ]
+    if duration > 900:
+        yt_args.extend(["--download-sections", "*0-900"])
+    yt_args.append(video_url)
+
+    proc = _run_yt_dlp(yt_args, timeout=240)
     downloaded = sorted(tmp_dir.glob(f"{video_id}_full_audio.*"))
     if proc.returncode != 0 or not downloaded:
         center = min(max(duration * 0.5, 30.0), max(duration - 30.0, 30.0))
@@ -349,22 +361,65 @@ Requirements:
 """
 
     client = genai.Client(api_key=api_key)
-    response = client.models.generate_content(
-        model="gemini-2.5-flash",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=ClipAnalysis,
-            temperature=0.5,
-        ),
+    gen_config = types.GenerateContentConfig(
+        response_mime_type="application/json",
+        response_schema=ClipAnalysis,
+        temperature=0.5,
     )
+    response = None
+    last_err: Exception | None = None
+    candidate_models = (
+        "gemini-2.5-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash-lite",
+    )
+    for model_name in candidate_models:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=gen_config,
+            )
+            print(f"[clipper] Analyzed successfully with {model_name}")
+            break
+        except Exception as exc:
+            last_err = exc
+            err_str = str(exc)
+            if any(code in err_str for code in ("404", "NOT_FOUND", "503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED")):
+                print(f"[clipper] {model_name} unavailable ({err_str.splitlines()[0][:100]}), trying next...")
+                continue
+            raise
 
-    if getattr(response, "parsed", None) is not None:
-        analysis = response.parsed
-        if isinstance(analysis, dict):
-            analysis = ClipAnalysis(**analysis)
+    analysis: ClipAnalysis | None = None
+    if response is not None:
+        if getattr(response, "parsed", None) is not None:
+            parsed = response.parsed
+            analysis = ClipAnalysis(**parsed) if isinstance(parsed, dict) else parsed
+        else:
+            analysis = ClipAnalysis.model_validate_json(response.text)
     else:
-        analysis = ClipAnalysis.model_validate_json(response.text)
+        groq_key = os.getenv("GROQ_API_KEY")
+        if not groq_key:
+            raise last_err or RuntimeError("All Gemini models failed")
+        print("[clipper] Falling back to Groq llama-3.3-70b-versatile for JSON analysis...")
+        groq_client = Groq(api_key=groq_key)
+        schema_json = json.dumps(ClipAnalysis.model_json_schema())
+        chat = groq_client.chat.completions.create(
+            model="llama-3.3-70b-versatile",
+            messages=[
+                {
+                    "role": "system",
+                    "content": f"Return ONLY valid JSON matching this JSON Schema:\n{schema_json}",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.5,
+        )
+        analysis = ClipAnalysis.model_validate_json(chat.choices[0].message.content)
 
     s_sec, e_sec = _clamp_clip_bounds(
         analysis.start_sec,
