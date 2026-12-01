@@ -50,7 +50,8 @@ jobs:
             printf 'TELEGRAM_CHAT_ID=%s\n' "$TELEGRAM_CHAT_ID"
           } > .env
           if [ -n "$YT_COOKIES" ]; then
-            printf '%s\n' "$YT_COOKIES" > cookies.txt
+            printf '%s\n' "$YT_COOKIES" | tr -d '\r' > cookies.txt
+            echo "cookies.txt configured ($(wc -l < cookies.txt) lines)"
           fi
 
       - name: Run clip pipeline (1 clip every 6h = 4/day)

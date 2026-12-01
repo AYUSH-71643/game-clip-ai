@@ -131,7 +131,12 @@ def run_pipeline(dry_run: bool = False, max_clips_override: int | None = None) -
         print("[main] No candidates with YouTube heatmap found (require_heatmap=true).")
         return 0
 
+    cookies_path = project_root / "cookies.txt"
+    if cookies_path.exists() and cookies_path.stat().st_size > 0:
+        print("[main] Using cookies.txt for YouTube authentication.")
+
     clips_delivered = 0
+    had_errors = False
     for candidate in candidates:
         if clips_delivered >= max_clips:
             break
@@ -172,11 +177,14 @@ def run_pipeline(dry_run: bool = False, max_clips_override: int | None = None) -
             save_state(state_path, state)
             clips_delivered += 1
         except Exception as exc:
+            had_errors = True
             print(f"[main] Error processing {video_id}: {exc}")
         finally:
             cleanup_temp_files(tmp_dir)
 
     print(f"\n[main] Run complete. Delivered {clips_delivered} clip(s).")
+    if had_errors and clips_delivered == 0:
+        return 1
     return 0
 
 
