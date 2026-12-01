@@ -1,0 +1,22 @@
+{
+  "target_games": [
+    {
+      "name": "GTA 6",
+      "keywords": [
+        "gta 6",
+        "gta vi",
+        "grand theft auto 6",
+        "vice city",
+        "rockstar"
+      ]
+    }
+  ],
+  "channels": [
+    "@TechnoGamerzOfficial",
+    "@MrBeastGaming",
+    "@BeastBoyShub"
+  ],
+  "clip_duration_sec": [40, 58],
+  "voice": "en-IN-PrabhatNeural",
+  "max_clips_per_run": 2
+}
