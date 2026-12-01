@@ -35,10 +35,13 @@ class ClipAnalysis(BaseModel):
 
 def _run_yt_dlp(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
     """Run yt-dlp via the active Python interpreter and terminate the process tree on timeout."""
+    cookies_path = Path(__file__).resolve().parent / "cookies.txt"
+    cookie_args = ["--cookies", str(cookies_path)] if cookies_path.exists() and cookies_path.stat().st_size > 0 else []
     cmd = [
         sys.executable,
         "-m",
         "yt_dlp",
+        *cookie_args,
         "--socket-timeout",
         "20",
         "--retries",

@@ -3,7 +3,8 @@
     "Ra6sNe8s2Hc",
     "QQV-0OUGxGs",
     "vmUzrN1S4aY",
-    "ymCHX_Dcc-U"
+    "ymCHX_Dcc-U",
+    "Dz0naoD1QWo"
   ],
   "history": {
     "Ra6sNe8s2Hc": {
@@ -53,6 +54,18 @@
       ],
       "output_file": "output\\ymCHX_Dcc-U_short.mp4",
       "timestamp": "2026-12-01T01:34:17.423546+00:00"
+    },
+    "Dz0naoD1QWo": {
+      "status": "delivered",
+      "title": "TREASURE HUNTING IN THE OCEAN GONE WRONG! | GTA 6 GAMEPLAY #4",
+      "yt_title": "GTA 6 Jason & Lucia Daily Routine Gone Wrong! 🐍",
+      "channel": "@TechnoGamerzOfficial",
+      "clip_range": [
+        2804.0,
+        2859.0
+      ],
+      "output_file": "output\\Dz0naoD1QWo_short.mp4",
+      "timestamp": "2026-12-01T01:47:25.178865+00:00"
     }
   }
 }

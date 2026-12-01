@@ -1,0 +1,6 @@
+yt-dlp
+edge-tts
+google-genai
+groq
+requests
+python-dotenv

@@ -11,16 +11,21 @@
       ]
     }
   ],
-  "channels": [
+  "priority_channels": [
     "@TechnoGamerzOfficial",
-    "@MrBeastGaming",
     "@BeastBoyShub"
   ],
+  "channels": [
+    "@TechnoGamerzOfficial",
+    "@BeastBoyShub",
+    "@MrBeastGaming"
+  ],
+  "discover_limit_per_channel": 15,
   "clip_duration_sec": [40, 58],
   "voice": "en-IN-PrabhatNeural",
   "enable_voiceover": false,
   "enable_captions": false,
   "prefer_heatmap": true,
   "require_heatmap": false,
-  "max_clips_per_run": 2
+  "max_clips_per_run": 1
 }

@@ -42,6 +42,14 @@ def _build_keyword_patterns(target_games: list[dict[str, Any]]) -> list[tuple[st
     return patterns
 
 
+def _yt_dlp_cookie_args() -> list[str]:
+    """Return --cookies args if cookies.txt exists in the project root."""
+    cookies_path = Path(__file__).resolve().parent / "cookies.txt"
+    if cookies_path.exists() and cookies_path.stat().st_size > 0:
+        return ["--cookies", str(cookies_path)]
+    return []
+
+
 def _fetch_channel_entries(handle: str, limit: int = 10) -> list[dict[str, Any]]:
     """Fetch up to `limit` latest upload metadata entries from a channel using yt-dlp."""
     url = _channel_videos_url(handle)
@@ -49,6 +57,7 @@ def _fetch_channel_entries(handle: str, limit: int = 10) -> list[dict[str, Any]]
         sys.executable,
         "-m",
         "yt_dlp",
+        *_yt_dlp_cookie_args(),
         "--flat-playlist",
         "--dump-json",
         "--playlist-end",
@@ -103,11 +112,18 @@ def discover_videos(
     patterns = _build_keyword_patterns(config.get("target_games", []))
     clip_bounds = config.get("clip_duration_sec", [40, 58])
     min_clip_sec = float(clip_bounds[0]) if clip_bounds else 40.0
+    priority_set = {
+        (h.strip() if h.strip().startswith("@") else f"@{h.strip()}").lower()
+        for h in config.get("priority_channels", [])
+        if h.strip()
+    }
 
     seen_in_run: set[str] = set()
     candidates: list[dict[str, Any]] = []
 
     for handle in config.get("channels", []):
+        norm_handle = handle if handle.startswith("@") else f"@{handle}"
+        is_priority = 1 if norm_handle.lower() in priority_set else 0
         print(f"[discover] Checking latest {limit_per_channel} uploads from {handle}...")
         entries = _fetch_channel_entries(handle, limit=limit_per_channel)
         print(f"[discover]   Fetched {len(entries)} entries from {handle}")
@@ -145,8 +161,9 @@ def discover_videos(
                     "title": title,
                     "description": description,
                     "url": _normalize_video_url(entry, video_id),
-                    "channel_handle": handle if handle.startswith("@") else f"@{handle}",
+                    "channel_handle": norm_handle,
                     "channel_name": entry.get("channel") or entry.get("uploader") or handle,
+                    "priority": is_priority,
                     "view_count": view_count,
                     "duration": float(duration) if duration is not None else None,
                     "upload_date": entry.get("upload_date") or "",
@@ -165,7 +182,10 @@ def discover_videos(
         recency_norm = max(0.0, (limit_per_channel + 1 - min(c["playlist_index"], limit_per_channel)) / limit_per_channel)
         c["score"] = round(0.6 * view_norm + 0.4 * recency_norm, 4)
 
-    candidates.sort(key=lambda c: (c["score"], c["view_count"], -c["playlist_index"]), reverse=True)
+    candidates.sort(
+        key=lambda c: (c["priority"], c["score"], c["view_count"], -c["playlist_index"]),
+        reverse=True,
+    )
     return candidates
 
 

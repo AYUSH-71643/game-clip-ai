@@ -80,9 +80,10 @@ def print_dry_run_report(candidates: list[dict[str, Any]], max_clips: int) -> No
 
     for idx, c in enumerate(candidates, start=1):
         marker = "[WILL PROCESS]" if idx <= max_clips else "[QUEUED]"
+        prio = " [PRIORITY]" if c.get("priority") else ""
         dur = f"{int(c['duration'])}s" if c.get("duration") is not None else "unknown"
         print(
-            f"{idx}. {marker} {c['title']}\n"
+            f"{idx}. {marker}{prio} {c['title']}\n"
             f"   ID: {c['video_id']} | Channel: {c['channel_handle']} | Views: {c['view_count']:,} | "
             f"Duration: {dur} | Score: {c['score']}\n"
             f"   Matched keywords: {', '.join(c['matched_keywords'])}\n"
@@ -109,7 +110,8 @@ def run_pipeline(dry_run: bool = False, max_clips_override: int | None = None) -
     tmp_dir = output_dir / "tmp"
 
     max_clips = max_clips_override if max_clips_override is not None else int(config.get("max_clips_per_run", 2))
-    candidates = discover_videos(config, state, limit_per_channel=10)
+    limit_per_channel = int(config.get("discover_limit_per_channel", 10))
+    candidates = discover_videos(config, state, limit_per_channel=limit_per_channel)
 
     if dry_run:
         print_dry_run_report(candidates, max_clips)
