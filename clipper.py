@@ -80,34 +80,89 @@ def fetch_video_metadata(video_url: str) -> dict[str, Any]:
 
 
 def _select_non_overlapping_peaks(
-    scored_windows: list[tuple[float, float, float]],
+    scored_windows: list[dict[str, float]],
     top_k: int = 2,
     min_separation_sec: float = 45.0,
 ) -> list[dict[str, float]]:
     """Select up to top_k distinct peaks sorted by score descending."""
-    ordered = sorted(scored_windows, key=lambda x: x[2], reverse=True)
+    ordered = sorted(scored_windows, key=lambda x: x["score"], reverse=True)
     selected: list[dict[str, float]] = []
-    for start, end, score in ordered:
-        center = 0.5 * (start + end)
+    for item in ordered:
+        center = item["center"]
         if any(abs(center - p["center"]) < min_separation_sec for p in selected):
             continue
-        selected.append({"start": start, "end": end, "center": center, "score": score})
+        selected.append(item)
         if len(selected) >= top_k:
             break
     return selected
 
 
-def _extract_heatmap_peaks(metadata: dict[str, Any], top_k: int = 2) -> list[dict[str, float]]:
-    """Return top replay peaks from YouTube's heatmap metadata if available."""
+def _extract_heatmap_peaks(
+    metadata: dict[str, Any],
+    clip_len_target: float = 49.0,
+    top_k: int = 2,
+) -> list[dict[str, float]]:
+    """
+    Find top sustained replay graph regions from YouTube's Most Replayed heatmap.
+
+    Uses a sliding window of length `clip_len_target` across heatmap buckets (ignoring
+    the initial ~25s intro bump on longer videos) so the full clip covers the most
+    rewatched stretch of the video.
+    """
     heatmap = metadata.get("heatmap") or []
     if not heatmap:
         return []
-    windows = [
+
+    buckets = [
         (float(seg["start_time"]), float(seg["end_time"]), float(seg.get("value", 0.0)))
         for seg in heatmap
         if "start_time" in seg and "end_time" in seg
     ]
-    return _select_non_overlapping_peaks(windows, top_k=top_k)
+    if not buckets:
+        return []
+
+    duration = float(metadata.get("duration") or buckets[-1][1] or 0.0)
+    intro_cutoff = min(25.0, duration * 0.03) if duration > 90.0 else 0.0
+    filtered = [b for b in buckets if b[0] >= intro_cutoff]
+    if not filtered:
+        filtered = buckets
+
+    win_len = min(clip_len_target, max(duration - intro_cutoff, 10.0))
+    scored_windows: list[dict[str, float]] = []
+
+    for i, (w_start, _, _) in enumerate(filtered):
+        total_dur = 0.0
+        weighted_sum = 0.0
+        peak_val = -1.0
+        peak_spot = w_start
+        w_end = w_start
+
+        for b_start, b_end, b_val in filtered[i:]:
+            b_dur = max(0.1, b_end - b_start)
+            total_dur += b_dur
+            weighted_sum += b_val * b_dur
+            if b_val > peak_val:
+                peak_val = b_val
+                peak_spot = 0.5 * (b_start + b_end)
+            w_end = b_end
+            if w_end - w_start >= win_len:
+                break
+
+        avg_val = weighted_sum / max(total_dur, 0.1)
+        score = 0.6 * avg_val + 0.4 * peak_val
+        scored_windows.append(
+            {
+                "start": round(w_start, 2),
+                "end": round(w_end, 2),
+                "center": round(0.5 * (w_start + w_end), 2),
+                "peak_spot": round(peak_spot, 2),
+                "peak_val": round(peak_val, 4),
+                "avg_val": round(avg_val, 4),
+                "score": round(score, 4),
+            }
+        )
+
+    return _select_non_overlapping_peaks(scored_windows, top_k=top_k, min_separation_sec=max(45.0, win_len))
 
 
 def _detect_audio_spikes_ffmpeg(
@@ -170,7 +225,7 @@ def _detect_audio_spikes_ffmpeg(
         samples = struct.unpack(f"<{total_samples}h", pcm[: total_samples * 2])
         win_samples = sample_rate * 5
         step_samples = int(sample_rate * 2.5)
-        scored: list[tuple[float, float, float]] = []
+        scored: list[dict[str, float]] = []
 
         for offset in range(0, max(1, total_samples - win_samples + 1), step_samples):
             chunk = samples[offset : offset + win_samples]
@@ -179,7 +234,16 @@ def _detect_audio_spikes_ffmpeg(
             rms = math.sqrt(sum(s * s for s in chunk) / len(chunk))
             start_s = offset / sample_rate
             end_s = (offset + len(chunk)) / sample_rate
-            scored.append((start_s, end_s, rms))
+            center_s = 0.5 * (start_s + end_s)
+            scored.append(
+                {
+                    "start": round(start_s, 2),
+                    "end": round(end_s, 2),
+                    "center": round(center_s, 2),
+                    "peak_spot": round(center_s, 2),
+                    "score": round(rms, 2),
+                }
+            )
 
         return _select_non_overlapping_peaks(scored, top_k=top_k)
     finally:
@@ -303,25 +367,38 @@ def _clamp_clip_bounds(
     min_len: float,
     max_len: float,
     fallback_center: float,
+    lock_window: tuple[float, float] | None = None,
+    must_include_sec: float | None = None,
 ) -> tuple[float, float]:
-    """Ensure the chosen clip window fits within video duration and [min_len, max_len]."""
-    start = max(0.0, float(start_sec))
-    end = min(duration, float(end_sec))
-    if end <= start:
-        half = 0.5 * min(max_len, max(min_len, 48.0))
-        start = max(0.0, fallback_center - half)
-        end = min(duration, start + 2 * half)
+    """Ensure the chosen clip window fits duration, [min_len, max_len], and the target peak window."""
+    bound_start = max(0.0, lock_window[0]) if lock_window else 0.0
+    bound_end = min(duration, lock_window[1]) if lock_window else duration
+    target_len = min(max_len, max(min_len, 49.0))
+
+    start = max(bound_start, float(start_sec))
+    end = min(bound_end, float(end_sec))
+
+    if end <= start or (must_include_sec is not None and not (start <= must_include_sec <= end)):
+        anchor = must_include_sec if must_include_sec is not None else fallback_center
+        start = max(bound_start, anchor - 0.5 * target_len)
+        end = min(bound_end, start + target_len)
+        if end - start < min_len:
+            start = max(bound_start, end - min_len)
 
     clip_len = end - start
     if clip_len > max_len:
-        end = start + max_len
-    elif clip_len < min_len and duration >= min_len:
+        if must_include_sec is not None and must_include_sec > start + max_len:
+            end = min(bound_end, must_include_sec + 5.0)
+            start = max(bound_start, end - max_len)
+        else:
+            end = start + max_len
+    elif clip_len < min_len and (bound_end - bound_start) >= min_len:
         deficit = min_len - clip_len
-        add_after = min(deficit, duration - end)
+        add_after = min(deficit, bound_end - end)
         end += add_after
         remaining = deficit - add_after
         if remaining > 0:
-            start = max(0.0, start - remaining)
+            start = max(bound_start, start - remaining)
 
     return round(start, 2), round(end, 2)
 
@@ -334,6 +411,7 @@ def _analyze_with_gemini(
     window_end: float,
     transcript: str,
     config: dict[str, Any],
+    has_heatmap: bool = False,
 ) -> ClipAnalysis:
     """Use Gemini 2.5 Flash to validate the game, choose tight timestamps, and write captions/script."""
     api_key = os.getenv("GEMINI_API_KEY")
@@ -354,6 +432,10 @@ def _analyze_with_gemini(
         set(list((metadata.get("subtitles") or {}).keys()) + list((metadata.get("automatic_captions") or {}).keys()))
     )
 
+    best_peak = peaks[0]
+    peak_spot = best_peak.get("peak_spot", best_peak["center"])
+    graph_label = "YouTube Most Replayed graph window" if has_heatmap else "Audio-spike peak window"
+
     prompt = f"""You are a viral gaming Shorts/Reels producer.
 Analyze this YouTube video segment and return strict JSON matching the schema.
 
@@ -362,7 +444,8 @@ Video Title: {metadata.get('title') or candidate.get('title')}
 Channel Handle: {candidate.get('channel_handle')} ({metadata.get('channel') or candidate.get('channel_name')})
 Video Duration: {duration:.1f}s
 Available Subtitle Languages: {', '.join(subtitle_langs[:10]) if subtitle_langs else 'none'}
-Top Engagement Peaks (seconds): {json.dumps(peaks)}
+Primary {graph_label}: {best_peak['start']:.1f}s to {best_peak['end']:.1f}s (highest replay spike at {peak_spot:.1f}s)
+All Detected Peaks (seconds): {json.dumps(peaks)}
 Analyzed Transcript Window: {window_start:.1f}s to {window_end:.1f}s
 Video Description Snippet: {(metadata.get('description') or '')[:600]}
 
@@ -371,7 +454,7 @@ Timestamped Transcript:
 
 Requirements:
 1. confirm_game: true ONLY if this video is genuinely about {target_names} (news, trailer, leak breakdown, gameplay, or mod/roleplay explicitly framed as GTA 6 / Vice City / Rockstar GTA VI). Set false if unrelated clickbait.
-2. start_sec & end_sec: Pick a tight {clip_min}-{clip_max} second arc inside [0, {duration:.1f}] (strongly prefer inside or overlapping the best peak window {window_start:.1f}s-{window_end:.1f}s) with an immediate hook in the first 3 seconds and a clear payoff at the end.
+2. start_sec & end_sec: Pick a tight {clip_min}-{clip_max} second arc STRICTLY inside [{window_start:.1f}, {window_end:.1f}] that MUST include the peak spike at {peak_spot:.1f}s (stay centered near {best_peak['start']:.1f}s-{best_peak['end']:.1f}s) with an immediate hook in the first 3 seconds and a clear payoff at the end.
 3. commentary_script: 65 to 85 words of original, energetic breakdown/hook narration that adds transformative context (do NOT quote stage directions or timestamps; write clean spoken sentences only). {lang_instruction}
 4. yt_title: Catchy YouTube Shorts title under 90 chars.
 5. ig_fb_caption: Engaging Reels caption crediting {candidate.get('channel_handle')}.
@@ -445,7 +528,9 @@ Requirements:
         duration=duration,
         min_len=float(clip_min),
         max_len=float(clip_max),
-        fallback_center=peaks[0]["center"],
+        fallback_center=best_peak["center"],
+        lock_window=(window_start, window_end),
+        must_include_sec=peak_spot,
     )
     analysis.start_sec = s_sec
     analysis.end_sec = e_sec
@@ -492,27 +577,43 @@ def prepare_clip(
     candidate: dict[str, Any],
     config: dict[str, Any],
     output_dir: Path,
+    prefetched_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """
     Analyze a discovered candidate video and download the exact 1080p clip slice.
 
-    Returns a clip bundle dict for editor.py, or None if Gemini rejects confirm_game.
+    Returns a clip bundle dict for editor.py, or None if rejected/skipped.
     """
     tmp_dir = output_dir / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     video_id = candidate["video_id"]
     video_url = candidate["url"]
 
-    print(f"[clipper] Fetching metadata & heatmap for {video_id} ({candidate['title'][:60]})...")
-    metadata = fetch_video_metadata(video_url)
+    if prefetched_metadata is not None:
+        metadata = prefetched_metadata
+    else:
+        print(f"[clipper] Fetching metadata & heatmap for {video_id} ({candidate['title'][:60]})...")
+        metadata = fetch_video_metadata(video_url)
+
     duration = float(metadata.get("duration") or candidate.get("duration") or 0.0)
     if duration <= 0:
         raise RuntimeError(f"Invalid video duration for {video_id}")
 
-    peaks = _extract_heatmap_peaks(metadata, top_k=2)
-    if peaks:
-        print(f"[clipper] Found {len(peaks)} YouTube heatmap peak(s): {[round(p['center'], 1) for p in peaks]}")
+    clip_min, clip_max = config.get("clip_duration_sec", [40, 58])
+    clip_target = 0.5 * (float(clip_min) + float(clip_max))
+    peaks = _extract_heatmap_peaks(metadata, clip_len_target=clip_target, top_k=2)
+    has_heatmap = bool(peaks)
+
+    if has_heatmap:
+        top = peaks[0]
+        print(
+            f"[clipper] Most Replayed graph window: {top['start']:.1f}s-{top['end']:.1f}s "
+            f"(peak spike {top['peak_spot']:.1f}s, intensity={top['peak_val']:.2f}, score={top['score']:.2f})"
+        )
     else:
+        if config.get("require_heatmap", False):
+            print(f"[clipper] No YouTube Most Replayed graph for {video_id} (require_heatmap=true). Skipping.")
+            return None
         print("[clipper] No YouTube heatmap available; running FFmpeg audio-spike fallback...")
         peaks = _detect_audio_spikes_ffmpeg(video_url, duration, tmp_dir, video_id, top_k=2)
         print(f"[clipper] Detected {len(peaks)} audio spike(s): {[round(p['center'], 1) for p in peaks]}")
@@ -531,7 +632,7 @@ def prepare_clip(
     finally:
         audio_window_path.unlink(missing_ok=True)
 
-    print("[clipper] Analyzing transcript & peaks with Gemini 2.5 Flash...")
+    print("[clipper] Analyzing transcript & graph peak with Gemini...")
     analysis = _analyze_with_gemini(
         candidate=candidate,
         metadata=metadata,
@@ -540,6 +641,7 @@ def prepare_clip(
         window_end=window_end,
         transcript=transcript,
         config=config,
+        has_heatmap=has_heatmap,
     )
 
     if not analysis.confirm_game:

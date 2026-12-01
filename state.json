@@ -1,7 +1,8 @@
 {
   "processed_video_ids": [
     "Ra6sNe8s2Hc",
-    "QQV-0OUGxGs"
+    "QQV-0OUGxGs",
+    "vmUzrN1S4aY"
   ],
   "history": {
     "Ra6sNe8s2Hc": {
@@ -27,6 +28,18 @@
       ],
       "output_file": "output\\QQV-0OUGxGs_short.mp4",
       "timestamp": "2026-12-01T00:57:06.069109+00:00"
+    },
+    "vmUzrN1S4aY": {
+      "status": "delivered",
+      "title": "SUPERCAR RACING IN VICE CITY! | GTA 6 GAMEPLAY #6",
+      "yt_title": "Techno Gamerz Supercar Race in Vice City! 🏎️💥 #GTA6",
+      "channel": "@TechnoGamerzOfficial",
+      "clip_range": [
+        2238.0,
+        2291.0
+      ],
+      "output_file": "output\\vmUzrN1S4aY_short.mp4",
+      "timestamp": "2026-12-01T01:20:49.724510+00:00"
     }
   }
 }

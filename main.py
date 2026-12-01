@@ -12,10 +12,48 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-from clipper import prepare_clip
+from clipper import fetch_video_metadata, prepare_clip
 from deliver import send_clip_to_telegram
 from discover import discover_videos, load_json
 from editor import render_vertical_short
+
+
+def _prioritize_heatmap_candidates(
+    candidates: list[dict[str, Any]],
+    max_clips: int,
+    prefer_heatmap: bool,
+    require_heatmap: bool,
+) -> list[dict[str, Any]]:
+    """Pre-check candidate metadata to prioritize videos that have YouTube Most Replayed graphs."""
+    if not (prefer_heatmap or require_heatmap) or not candidates:
+        return candidates
+
+    target_heatmap_count = max(max_clips * 2, 3)
+    with_heatmap: list[dict[str, Any]] = []
+    without_heatmap: list[dict[str, Any]] = []
+    remaining_unchecked: list[dict[str, Any]] = []
+
+    print("[main] Checking candidates for YouTube Most Replayed graph (heatmap)...")
+    for idx, c in enumerate(candidates):
+        if not require_heatmap and len(with_heatmap) >= target_heatmap_count:
+            remaining_unchecked = candidates[idx:]
+            break
+        try:
+            meta = fetch_video_metadata(c["url"])
+            c["_metadata"] = meta
+            has_hm = bool(meta.get("heatmap"))
+            print(f"[main]   {c['video_id']} ({c['channel_handle']}): {'heatmap OK' if has_hm else 'no heatmap'}")
+            if has_hm:
+                with_heatmap.append(c)
+            else:
+                without_heatmap.append(c)
+        except Exception as exc:
+            print(f"[main]   {c['video_id']} metadata check failed: {exc}")
+            without_heatmap.append(c)
+
+    if require_heatmap:
+        return with_heatmap
+    return with_heatmap + without_heatmap + remaining_unchecked
 
 
 def save_state(state_path: Path, state: dict[str, Any]) -> None:
@@ -81,6 +119,16 @@ def run_pipeline(dry_run: bool = False, max_clips_override: int | None = None) -
         print("[main] No unseen target-game videos found.")
         return 0
 
+    candidates = _prioritize_heatmap_candidates(
+        candidates,
+        max_clips=max_clips,
+        prefer_heatmap=bool(config.get("prefer_heatmap", True)),
+        require_heatmap=bool(config.get("require_heatmap", False)),
+    )
+    if not candidates:
+        print("[main] No candidates with YouTube heatmap found (require_heatmap=true).")
+        return 0
+
     clips_delivered = 0
     for candidate in candidates:
         if clips_delivered >= max_clips:
@@ -89,7 +137,12 @@ def run_pipeline(dry_run: bool = False, max_clips_override: int | None = None) -
         video_id = candidate["video_id"]
         print(f"\n[main] Processing {video_id}: {candidate['title']}")
         try:
-            clip_bundle = prepare_clip(candidate, config, output_dir)
+            clip_bundle = prepare_clip(
+                candidate,
+                config,
+                output_dir,
+                prefetched_metadata=candidate.get("_metadata"),
+            )
             if clip_bundle is None:
                 state["processed_video_ids"].append(video_id)
                 state["history"][video_id] = {
