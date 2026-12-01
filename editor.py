@@ -199,8 +199,8 @@ def _compute_video_bitrate_kbps(duration_sec: float, target_mb: float = 41.0, au
 
 def _render_ffmpeg(
     raw_clip_path: Path,
-    vo_mp3_path: Path,
-    ass_path: Path,
+    vo_mp3_path: Path | None,
+    ass_path: Path | None,
     final_mp4_path: Path,
     clip_duration: float,
     src_width: int,
@@ -210,7 +210,7 @@ def _render_ffmpeg(
     project_root: Path,
     target_mb: float = 41.0,
 ) -> None:
-    """Run single FFmpeg filter_complex command to compose 9:16 video, audio ducking, and captions."""
+    """Run single FFmpeg filter_complex command to compose 9:16 video, optional audio ducking, and optional captions."""
     fg_h = max(2, int(round((1080 * src_height / max(src_width, 1)) / 2.0)) * 2)
     fg_h = min(1920, fg_h)
 
@@ -219,7 +219,10 @@ def _render_ffmpeg(
     climax_end = round(min(clip_duration - 0.5, climax_start + climax_dur), 2)
     climax_dur = max(0.5, round(climax_end - climax_start, 2))
 
-    rel_ass = os.path.relpath(ass_path, project_root).replace("\\", "/").replace(":", r"\:")
+    ass_chain = ""
+    if ass_path is not None:
+        rel_ass = os.path.relpath(ass_path, project_root).replace("\\", "/").replace(":", r"\:")
+        ass_chain = f",ass='{rel_ass}'"
 
     video_filter = (
         "[0:v]fps=60,split=2[bg_src][fg_src];"
@@ -227,34 +230,40 @@ def _render_ffmpeg(
         f"[fg_src]scale=1080:{fg_h}:force_original_aspect_ratio=increase,crop=1080:{fg_h},"
         f"scale=w='if(between(t,{climax_start},{climax_end}),trunc(1080*(1+0.08*sin(PI*(t-{climax_start})/{climax_dur}))/2)*2,1080)':"
         f"h=-2:eval=frame,crop=1080:{fg_h}:(iw-1080)/2:(ih-{fg_h})/2[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{rel_ass}'[vout]"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2{ass_chain}[vout]"
     )
 
-    atempo_chain = f",atempo={vo_speed_factor:.3f}" if vo_speed_factor > 1.01 else ""
-    if has_audio:
-        audio_filter = (
-            "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[game_a];"
-            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo{atempo_chain},asplit=2[vo_sc][vo_mix];"
-            "[game_a][vo_sc]sidechaincompress=threshold=0.015:ratio=6:attack=30:release=350:makeup=1[game_ducked];"
-            "[game_ducked][vo_mix]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
-        )
+    if vo_mp3_path is not None:
+        atempo_chain = f",atempo={vo_speed_factor:.3f}" if vo_speed_factor > 1.01 else ""
+        if has_audio:
+            audio_filter = (
+                "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[game_a];"
+                f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo{atempo_chain},apad,asplit=2[vo_sc][vo_mix];"
+                "[game_a][vo_sc]sidechaincompress=threshold=0.015:ratio=6:attack=30:release=350:makeup=1[game_ducked];"
+                "[game_ducked][vo_mix]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            )
+        else:
+            audio_filter = f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo{atempo_chain},apad[aout]"
+    elif has_audio:
+        audio_filter = "[0:a]aformat=sample_rates=48000:channel_layouts=stereo[aout]"
     else:
-        audio_filter = f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo{atempo_chain}[aout]"
+        audio_filter = "anullsrc=r=48000:cl=stereo[aout]"
 
     filter_complex = f"{video_filter};{audio_filter}"
     v_kbps = _compute_video_bitrate_kbps(clip_duration, target_mb=target_mb, audio_kbps=128)
     max_kbps = int(v_kbps * 1.2)
     buf_kbps = v_kbps * 2
 
+    inputs = ["-i", str(raw_clip_path)]
+    if vo_mp3_path is not None:
+        inputs.extend(["-i", str(vo_mp3_path)])
+
     cmd = [
         "ffmpeg",
         "-y",
         "-v",
         "warning",
-        "-i",
-        str(raw_clip_path),
-        "-i",
-        str(vo_mp3_path),
+        *inputs,
         "-filter_complex",
         filter_complex,
         "-map",
@@ -281,7 +290,8 @@ def _render_ffmpeg(
         "128k",
         "-movflags",
         "+faststart",
-        "-shortest",
+        "-t",
+        f"{clip_duration:.3f}",
         str(final_mp4_path),
     ]
     proc = subprocess.run(
@@ -304,55 +314,50 @@ def render_vertical_short(
     project_root: Path,
 ) -> Path:
     """
-    Create voiceover, animated .ass captions, and final 1080x1920 60fps MP4 under 45 MB.
+    Render final 1080x1920 60fps MP4 under 45 MB (with optional voiceover and .ass captions).
     """
     tmp_dir = output_dir / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
     video_id = clip_bundle["video_id"]
     raw_clip_path = Path(clip_bundle["raw_clip_path"])
-    vo_mp3_path = tmp_dir / f"{video_id}_vo.mp3"
-    ass_path = tmp_dir / f"{video_id}_subs.ass"
     final_mp4_path = output_dir / f"{video_id}_short.mp4"
-
-    voice = config.get("voice", "en-IN-PrabhatNeural")
-    script = clip_bundle["commentary_script"]
-
-    print(f"[editor] Synthesizing voiceover ({voice}) with edge-tts...")
-    word_timings = asyncio.run(_synthesize_edge_tts(script, voice, vo_mp3_path))
-
-    vo_info = _probe_media(vo_mp3_path)
-    vo_duration = vo_info["duration"] or 1.0
-    if not word_timings:
-        word_timings = _fallback_word_timings(script, vo_duration)
 
     raw_info = _probe_media(raw_clip_path)
     clip_duration = raw_info["duration"] or float(clip_bundle["clip_duration"])
 
+    enable_voiceover = bool(config.get("enable_voiceover", False))
+    enable_captions = bool(config.get("enable_captions", False))
+
+    vo_mp3_path: Path | None = None
+    ass_path: Path | None = None
     vo_speed_factor = 1.0
-    if vo_duration > max(1.0, clip_duration - 0.5):
-        vo_speed_factor = min(1.30, vo_duration / max(1.0, clip_duration - 0.5))
 
-    print(f"[editor] Generating animated .ass captions ({len(word_timings)} words)...")
-    _build_ass_subtitles(word_timings, ass_path, speed_factor=vo_speed_factor)
+    if enable_voiceover:
+        vo_mp3_path = tmp_dir / f"{video_id}_vo.mp3"
+        voice = config.get("voice", "en-IN-PrabhatNeural")
+        script = clip_bundle["commentary_script"]
 
-    print("[editor] Rendering 1080x1920 60fps MP4 with sidechain audio ducking...")
-    _render_ffmpeg(
-        raw_clip_path=raw_clip_path,
-        vo_mp3_path=vo_mp3_path,
-        ass_path=ass_path,
-        final_mp4_path=final_mp4_path,
-        clip_duration=clip_duration,
-        src_width=raw_info["width"],
-        src_height=raw_info["height"],
-        has_audio=raw_info["has_audio"],
-        vo_speed_factor=vo_speed_factor,
-        project_root=project_root,
-        target_mb=41.0,
-    )
+        print(f"[editor] Synthesizing voiceover ({voice}) with edge-tts...")
+        word_timings = asyncio.run(_synthesize_edge_tts(script, voice, vo_mp3_path))
 
-    if final_mp4_path.stat().st_size > TELEGRAM_MAX_BYTES:
-        print("[editor] Output exceeded 45 MB; re-encoding with tighter bitrate...")
+        vo_info = _probe_media(vo_mp3_path)
+        vo_duration = vo_info["duration"] or 1.0
+        if not word_timings:
+            word_timings = _fallback_word_timings(script, vo_duration)
+
+        if vo_duration > max(1.0, clip_duration - 0.5):
+            vo_speed_factor = min(1.30, vo_duration / max(1.0, clip_duration - 0.5))
+
+        if enable_captions and word_timings:
+            ass_path = tmp_dir / f"{video_id}_subs.ass"
+            print(f"[editor] Generating animated .ass captions ({len(word_timings)} words)...")
+            _build_ass_subtitles(word_timings, ass_path, speed_factor=vo_speed_factor)
+
+    mode_desc = "voiceover + captions" if vo_mp3_path and ass_path else ("voiceover" if vo_mp3_path else "original audio, no on-screen captions")
+    print(f"[editor] Rendering 1080x1920 60fps MP4 ({mode_desc})...")
+
+    for target_mb in (41.0, 36.0):
         _render_ffmpeg(
             raw_clip_path=raw_clip_path,
             vo_mp3_path=vo_mp3_path,
@@ -364,8 +369,11 @@ def render_vertical_short(
             has_audio=raw_info["has_audio"],
             vo_speed_factor=vo_speed_factor,
             project_root=project_root,
-            target_mb=36.0,
+            target_mb=target_mb,
         )
+        if final_mp4_path.stat().st_size <= TELEGRAM_MAX_BYTES:
+            break
+        print("[editor] Output exceeded 45 MB; re-encoding with tighter bitrate...")
 
     size_mb = final_mp4_path.stat().st_size / (1024 * 1024)
     print(f"[editor] Finished {final_mp4_path.name} ({size_mb:.2f} MB)")

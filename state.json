@@ -1,4 +1,32 @@
 {
-  "processed_video_ids": [],
-  "history": {}
+  "processed_video_ids": [
+    "Ra6sNe8s2Hc",
+    "QQV-0OUGxGs"
+  ],
+  "history": {
+    "Ra6sNe8s2Hc": {
+      "status": "delivered",
+      "title": "If You Steal a Car in GTA 6, I’ll Pay For It!",
+      "yt_title": "When You Forget Your Getaway Car in GTA 6! 🚗💨",
+      "channel": "@MrBeastGaming",
+      "clip_range": [
+        405.0,
+        453.0
+      ],
+      "output_file": "output\\Ra6sNe8s2Hc_short.mp4",
+      "timestamp": "2026-12-01T00:49:57.100515+00:00"
+    },
+    "QQV-0OUGxGs": {
+      "status": "delivered",
+      "title": "Every Dollar You Steal in GTA 6, You Keep!",
+      "yt_title": "MrBeast's Insane $40,000 Heist Challenge in GTA 6! 😱💰",
+      "channel": "@MrBeastGaming",
+      "clip_range": [
+        830.0,
+        882.0
+      ],
+      "output_file": "output\\QQV-0OUGxGs_short.mp4",
+      "timestamp": "2026-12-01T00:57:06.069109+00:00"
+    }
+  }
 }

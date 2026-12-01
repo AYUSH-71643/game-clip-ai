@@ -34,26 +34,41 @@ class ClipAnalysis(BaseModel):
 
 
 def _run_yt_dlp(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess[str]:
-    """Run yt-dlp via the active Python interpreter with sane network timeouts."""
-    return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "yt_dlp",
-            "--socket-timeout",
-            "20",
-            "--retries",
-            "3",
-            "--fragment-retries",
-            "3",
-            *args,
-        ],
-        capture_output=True,
+    """Run yt-dlp via the active Python interpreter and terminate the process tree on timeout."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--socket-timeout",
+        "20",
+        "--retries",
+        "3",
+        "--fragment-retries",
+        "3",
+        *args,
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
     )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+            )
+        else:
+            proc.kill()
+        stdout, stderr = proc.communicate()
+        return subprocess.CompletedProcess(cmd, 1, stdout or "", f"{stderr or ''}\nTimed out after {timeout}s".strip())
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
 def fetch_video_metadata(video_url: str) -> dict[str, Any]:
@@ -102,23 +117,26 @@ def _detect_audio_spikes_ffmpeg(
     video_id: str,
     top_k: int = 2,
 ) -> list[dict[str, float]]:
-    """Download low-bitrate audio (capped at 15 min) and locate top RMS energy spikes using FFmpeg."""
+    """Download low-bitrate audio (capped at 7 min) and locate top RMS energy spikes using FFmpeg."""
     audio_template = tmp_dir / f"{video_id}_full_audio.%(ext)s"
     yt_args = [
         "-f",
-        "worstaudio[ext=m4a]/worstaudio/bestaudio[ext=m4a]/bestaudio",
+        "worstaudio[ext=webm]/worstaudio/bestaudio",
         "-o",
         str(audio_template),
         "--no-playlist",
         "--no-warnings",
     ]
-    if duration > 900:
-        yt_args.extend(["--download-sections", "*0-900"])
+    if duration > 420:
+        yt_args.extend(["--download-sections", "*0-420"])
     yt_args.append(video_url)
 
-    proc = _run_yt_dlp(yt_args, timeout=240)
-    downloaded = sorted(tmp_dir.glob(f"{video_id}_full_audio.*"))
+    proc = _run_yt_dlp(yt_args, timeout=75)
+    all_temp = sorted(tmp_dir.glob(f"{video_id}_full_audio.*"))
+    downloaded = [p for p in all_temp if p.suffix not in (".part", ".ytdl")]
     if proc.returncode != 0 or not downloaded:
+        for p in all_temp:
+            p.unlink(missing_ok=True)
         center = min(max(duration * 0.5, 30.0), max(duration - 30.0, 30.0))
         return [{"start": max(0.0, center - 15.0), "end": min(duration, center + 15.0), "center": center, "score": 0.5}]
 
@@ -189,14 +207,14 @@ def _download_audio_window(
             "--download-sections",
             section,
             "-f",
-            "worstaudio/bestaudio",
+            "worstaudio[ext=webm]/worstaudio/bestaudio",
             "-o",
             str(raw_out),
             "--no-playlist",
             "--no-warnings",
             video_url,
         ],
-        timeout=240,
+        timeout=120,
     )
     downloaded = sorted(tmp_dir.glob(f"{video_id}_peak_raw.*"))
     if proc.returncode != 0 or not downloaded:

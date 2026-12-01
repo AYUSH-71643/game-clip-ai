@@ -18,5 +18,7 @@
   ],
   "clip_duration_sec": [40, 58],
   "voice": "en-IN-PrabhatNeural",
+  "enable_voiceover": false,
+  "enable_captions": false,
   "max_clips_per_run": 2
 }
